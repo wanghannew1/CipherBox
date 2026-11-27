@@ -106,8 +106,11 @@ def _is_locked_by_another_process(path: str) -> bool | None:
     RmEndSession.restype = wintypes.DWORD
 
     session = wintypes.DWORD(0)
-    # session key is a GUID string; pass empty to let RM generate.
-    rc = RmStartSession(ctypes.byref(session), 0, "cipherbox-watcher")
+    # RmStartSession writes the generated session key back into the caller's
+    # buffer, which must hold CCH_RM_SESSION_KEY (32) + 1 characters.  A shorter
+    # one (live 2026-11-27: a 17-char literal here) is overrun by 30 bytes.
+    session_key = ctypes.create_unicode_buffer(33)
+    rc = RmStartSession(ctypes.byref(session), 0, session_key)
     if rc != 0:
         return None
 
@@ -120,9 +123,13 @@ def _is_locked_by_another_process(path: str) -> bool | None:
 
         n_proc_needed = wintypes.UINT(0)
         n_proc_info = wintypes.UINT(0)
+        # rgAffectedApps may stay NULL for this size query; lpdwRebootReasons may
+        # not: NULL gets ERROR_BAD_ARGUMENTS (160) (live 2026-11-27), which made
+        # every probe "undeterminable" and every locked file a silent give-up.
+        reboot_reasons = wintypes.DWORD(0)
         rc = RmGetList(
             session, ctypes.byref(n_proc_needed), ctypes.byref(n_proc_info),
-            None, None,
+            None, ctypes.byref(reboot_reasons),
         )
         # ERROR_MORE_DATA (234) is expected when passing nil info buffer.
         if rc not in (0, 234):

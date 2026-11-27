@@ -180,6 +180,24 @@ class TestRestartManager:
         assert emitted == []
         assert _norm(doc) not in w._pending
 
+    # Regression (live 2026-11-27): with the RM function mocked above, the real
+    # call was never exercised -- and it returned None for EVERY file (a NULL
+    # out-pointer made RmGetList fail with ERROR_BAD_ARGUMENTS), so a lingering
+    # lock file always ended in a silent give-up instead of a stale-lock verdict.
+
+    def test_real_probe_unheld_file_is_free(self, tmp_root):
+        from agent.watcher import _is_locked_by_another_process
+        assert _is_locked_by_another_process(_mkfile(tmp_root, "report.docx")) is False
+
+    def test_real_probe_file_held_by_a_process(self, tmp_root):
+        from agent.watcher import _is_locked_by_another_process
+        doc = _mkfile(tmp_root, "report.docx")
+        handle = os.open(doc, os.O_RDWR)  # an open handle, as an editor would keep
+        try:
+            assert _is_locked_by_another_process(doc) is True
+        finally:
+            os.close(handle)
+
 
 # ---------------------------------------------------------------------------
 # startup scan
