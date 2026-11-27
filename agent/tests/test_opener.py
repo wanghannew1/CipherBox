@@ -437,22 +437,33 @@ class TestEnsureCipherboxEngine:
         base = profile / "user"
         assert (base / "Scripts" / "python" / "cipherbox.py").is_file()
         assert (base / "Scripts" / "python" / "cipherbox_crypto.py").is_file()
-        rdb = (base / "extensions" / "shared" / "cipherbox" / "components.rdb").read_text()
+        # The registration must live OUTSIDE the extension manager's tree:
+        # LibreOffice 26.8 deletes unknown files under user/extensions/ at
+        # boot, which left the engine unregistered (live 2026-11-27).
+        registration = base / "cipherbox-registration"
+        rdb = (registration / "components.rdb").read_text()
         assert "com.cipherbox.CipherBoxDataSpace" in rdb
         assert "com.sun.star.comp.oox.crypto.CipherBoxDataSpace" in rdb
+        assert "com.sun.star.loader.Python" in rdb
         assert (profile.as_uri() + "/user/Scripts/python/cipherbox") in rdb
-        unorc_path = (base / "extensions" / "shared" / "registry" /
-                      "com.sun.star.comp.deployment.component.PackageRegistryBackend" /
-                      "unorc")
-        content = unorc_path.read_text()
-        assert "UNO_SERVICES=?$SHARED_EXTENSIONS_USER/cipherbox/components.rdb" in content
+        assert "UNO_SERVICES=?$ORIGIN/components.rdb" in (registration / "unorc").read_text()
+        assert not (base / "extensions").exists()
+
+    def test_registration_unorc_url_matches_the_deployed_file(self, tmp_path: Path):
+        from agent.engine_deploy import (
+            UNORC_BOOTSTRAP_NAME, ensure_cipherbox_engine, registration_unorc_url)
+        profile = tmp_path / "controlled"
+        ensure_cipherbox_engine(str(profile), log=lambda _m: None)
+        url = registration_unorc_url(str(profile))
+        assert url == profile.as_uri() + "/user/cipherbox-registration/unorc"
+        assert (profile / "user" / "cipherbox-registration" / "unorc").is_file()
+        assert UNORC_BOOTSTRAP_NAME == "PKG_SharedUnoFile"
 
     def test_second_run_is_noop(self, tmp_path: Path):
         from agent.engine_deploy import ensure_cipherbox_engine
         profile = tmp_path / "controlled"
         ensure_cipherbox_engine(str(profile), log=lambda _m: None)
-        rdb = (profile / "user" / "extensions" / "shared" / "cipherbox" /
-               "components.rdb")
+        rdb = (profile / "user" / "cipherbox-registration" / "components.rdb")
         before = rdb.read_bytes()
         logs: list[str] = []
         ensure_cipherbox_engine(str(profile), log=logs.append)

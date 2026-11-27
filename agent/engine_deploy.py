@@ -8,19 +8,30 @@ every payload store failed with ``SfxBaseModel::impl_store ... Io Write/16``
 (live 2026-11-18), the interceptor refused, and plaintext was never written
 (fail-closed) but the whole "save lands encrypted" feature stayed dead.
 
-Deployment mirrors ``start_soffice.ps1`` exactly (the recipe is
-real-machine-proven there):
+Deployment (same recipe for both offices -- ``start_soffice.ps1`` for the
+service profile, this module for the controlled one):
 
 1. the engine modules ``cipherbox.py`` + ``cipherbox_crypto.py`` side by side
    under ``<profile>/user/Scripts/python/`` (hash-guarded copy -- BOTH files,
    the engine imports its sibling);
-2. ``<profile>/user/extensions/shared/cipherbox/components.rdb`` mapping the
+2. ``<profile>/user/cipherbox-registration/components.rdb`` mapping the
    service name to the Python loader + module URL;
-3. ``<profile>/user/extensions/shared/registry/com.sun.star.comp.deployment.
-   component.PackageRegistryBackend/unorc`` pointing UNO_SERVICES at the rdb.
+3. ``<profile>/user/cipherbox-registration/unorc`` pointing UNO_SERVICES at
+   that rdb.  The office must be handed this file at launch with
+   ``-env:PKG_SharedUnoFile=<registration_unorc_url>`` (done by
+   ``agent.controlled.launch_soffice`` and ``start_soffice.ps1``).
 
 A bare module copy does NOT register the service -- the rdb + unorc are
 required.  Idempotent: files are written only when absent or hash-different.
+
+Why not the shared extension registry (``user/extensions/shared/...``, the
+layout used until 2026-11-27): LibreOffice 26.8 deletes, while booting, every
+file under ``user/extensions/`` that its extension database does not know
+about.  The hand-written unorc/rdb were wiped before the service manager read
+them, the engine was never registered, and every encrypted store failed with
+``impl_store ... Io/Write/16``.  Outside those directories the registration
+survives, and ``-env:`` is LibreOffice's own override for the bootstrap name
+``louno.ini`` uses to locate that unorc.
 """
 
 from __future__ import annotations
@@ -33,12 +44,13 @@ REPO_ROOT = str(Path(__file__).resolve().parents[1])
 ENGINE_SRC_DIR = os.path.join(REPO_ROOT, "lo-encryption-demo", "src")
 ENGINE_MODULES = ("cipherbox.py", "cipherbox_crypto.py")
 
-_COMPONENT_BACKEND = (
-    "user/extensions/shared/registry/"
-    "com.sun.star.comp.deployment.component.PackageRegistryBackend"
-)
+_REGISTRATION_DIR = "user/cipherbox-registration"
 
-_UNORC = "ORIGIN=$ORIGIN\nUNO_SERVICES=?$SHARED_EXTENSIONS_USER/cipherbox/components.rdb\n"
+# LibreOffice's bootstrap resolves the shared-registry unorc through this name
+# (louno.ini: PKG_SharedUnoFile=...); -env:<NAME>=<url> overrides it per process.
+UNORC_BOOTSTRAP_NAME = "PKG_SharedUnoFile"
+
+_UNORC = "ORIGIN=$ORIGIN\nUNO_SERVICES=?$ORIGIN/components.rdb\n"
 
 _RDB = """<?xml version="1.0"?>
 <components xmlns="http://openoffice.org/2010/uno-components">
@@ -73,6 +85,17 @@ def _write_if_changed(path: str, data: str | bytes, log) -> None:
     log(f"[agent] engine deploy: wrote {path}")
 
 
+def registration_unorc_url(profile_dir: str) -> str:
+    """File URL of the profile's cipherbox unorc, for the launch argument.
+
+    Pairs with :data:`UNORC_BOOTSTRAP_NAME`: the soffice started on
+    ``profile_dir`` must be given
+    ``f"-env:{UNORC_BOOTSTRAP_NAME}={registration_unorc_url(profile_dir)}"``
+    after :func:`ensure_cipherbox_engine` ran.
+    """
+    return Path(profile_dir).as_uri() + "/" + _REGISTRATION_DIR + "/unorc"
+
+
 def ensure_cipherbox_engine(profile_dir: str, *,
                             src_dir: str = ENGINE_SRC_DIR,
                             log=print) -> None:
@@ -84,8 +107,7 @@ def ensure_cipherbox_engine(profile_dir: str, *,
     """
     profile = Path(profile_dir)
     engine_dir = profile / "user" / "Scripts" / "python"
-    ext_dir = profile / "user" / "extensions" / "shared" / "cipherbox"
-    backend_dir = profile / _COMPONENT_BACKEND
+    registration_dir = profile / _REGISTRATION_DIR
 
     for name in ENGINE_MODULES:
         src = os.path.join(src_dir, name)
@@ -100,6 +122,6 @@ def ensure_cipherbox_engine(profile_dir: str, *,
 
     profile_url = profile.as_uri()
     module_url = profile_url + "/user/Scripts/python/cipherbox"
-    _write_if_changed(str(ext_dir / "components.rdb"),
+    _write_if_changed(str(registration_dir / "components.rdb"),
                       _RDB.format(module_url=module_url), log)
-    _write_if_changed(str(backend_dir / "unorc"), _UNORC, log)
+    _write_if_changed(str(registration_dir / "unorc"), _UNORC, log)

@@ -5,7 +5,9 @@ this module provides the production callbacks:
 
 * ``launch_soffice`` — start an independent GUI LibreOffice on the temp
   cleartext with the controlled profile + per-session UNO pipe, detached
-  from the agent console, returning the PID;
+  from the agent console, returning the PID; the cipherbox engine
+  registration (deployed into the profile by the opener just before) is
+  wired in through ``-env:PKG_SharedUnoFile=``;
 * ``wait_document_close`` — block on the controlled soffice process
   (``OpenProcess`` + ``WaitForSingleObject``).  With the todo-17 interceptor
   link wired (the production path), the opener instead waits on the link
@@ -66,6 +68,9 @@ def launch_soffice(tmp_path: str, profile: str, pipe_name: str, env: dict) -> in
     exe = find_soffice()
     profile_uri = Path(profile).as_uri()
     from agent import hide_directory  # noqa: PLC0415 — lazy: keeps this module import-light
+    from agent.engine_deploy import (  # noqa: PLC0415 — same reason
+        UNORC_BOOTSTRAP_NAME, registration_unorc_url,
+    )
 
     hide_directory(str(Path(profile).parent))  # cipherbox work areas stay out of Explorer
     try:
@@ -73,6 +78,9 @@ def launch_soffice(tmp_path: str, profile: str, pipe_name: str, env: dict) -> in
             [
                 exe,
                 "-env:UserInstallation=" + profile_uri,
+                # Without this the office boots without the CipherBoxDataSpace
+                # engine and every encrypted save fails (impl_store Io/Write/16).
+                f"-env:{UNORC_BOOTSTRAP_NAME}={registration_unorc_url(profile)}",
                 "--accept=pipe,name=%s;urp;" % pipe_name,
                 "--norestore",
             ],
