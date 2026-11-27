@@ -118,12 +118,22 @@ if ($env:CIPHERBOX_LO_PYTHON) {
 }
 
 # -- 4. 服务器连通探测（失败仅警告，不阻断）------------------------------------------
-$health = & curl.exe -sk --connect-timeout 5 "$ServerUrl/health"
-if ($LASTEXITCODE -eq 0 -and "$health" -match '"ok"') {
-    Ok "服务器可达: $ServerUrl/health -> $health"
+# 注意: 不能用 -k。跳过 TLS 校验会把「证书 SAN 与 ServerUrl 主机名/IP 不一致」
+# 误报成「服务器可达」，而 Agent 在线取钥走 requests + CA 严格校验，启动时必失败。
+if ($CaCertFile -and (Test-Path -LiteralPath $CaCertFile)) {
+    $healthArgs = @("--cacert", $CaCertFile)
 } else {
-    Write-Host "[setup] 警告: 服务器 $ServerUrl 暂不可达（不阻断部署）。" -ForegroundColor Yellow
-    Write-Host "  Agent 首次启动需要在线取钥；请启动服务器后运行 deploy\client_start.ps1。"
+    $healthArgs = @("-k")
+    Write-Host "[setup] 警告: 未提供有效的 -CaCertFile，健康探测只能跳过 TLS 校验（不代表 Agent 可用）。" -ForegroundColor Yellow
+}
+$health = & curl.exe @healthArgs --connect-timeout 5 "$ServerUrl/health"
+if ($LASTEXITCODE -eq 0 -and "$health" -match '"ok"') {
+    Ok "服务器可达（TLS 校验已启用）: $ServerUrl/health -> $health"
+} else {
+    Write-Host "[setup] 警告: 服务器 $ServerUrl 的 HTTPS 探测失败（不阻断部署）。" -ForegroundColor Yellow
+    Write-Host "  常见原因: 服务未启动; 或服务器证书 SAN 不含 $ServerUrl 的主机名/IP;"
+    Write-Host "  Agent 用 requests + CA 严格校验，若此处失败，启动时会报 offline and no key cache available。"
+    Write-Host "  修法: 用现有 CA 重签服务器证书并把 ServerUrl 的 IP 加进 SAN，或用回环端口代理。"
 }
 
 # -- 5. config\client.json（9 个键，按当前参数重写）---------------------------------
